@@ -36,6 +36,7 @@ import urllib3
 from urllib3.exceptions import InsecureRequestWarning
 
 import hs_code_comparison
+import stage_report
 from hs_code_comparison import compare_hs_codes, load_customs_book, on_same_branch
 
 try:
@@ -61,6 +62,8 @@ run_name = os.getenv("RUN_NAME") or datetime.datetime.now().strftime("run-%Y-%m-
 run_description = os.getenv("RUN_DESCRIPTION", "")
 username_for_agent = os.getenv("USERNAME_FOR_AGENT", "dev-user")
 USE_TOKEN_AUTH = os.getenv("USE_TOKEN_AUTH", "false").lower() == "true"
+# Off by default: write the stage report (stage_report.py) and log it to MLflow.
+STAGE_REPORT_ENABLED = os.getenv("STAGE_REPORT_ENABLED", "false").lower() == "true"
 
 test_params = {
     "agent_url": os.getenv(
@@ -753,7 +756,7 @@ def main():
         experiment_description=experiment_description,
         run_name=run_name,
         run_description=run_description,
-        files_lst=[__file__, hs_code_comparison.__file__],
+        files_lst=[__file__, hs_code_comparison.__file__, stage_report.__file__],
     )
 
     with open(TEST_PRODUCTS_FILE, encoding="utf-8") as f:
@@ -770,6 +773,7 @@ def main():
 
     test_products = products_df.drop(columns=["message"]).to_dict(orient="records")
     per_run_metrics = []
+    run_results = {}
     with Progress(total=NUM_RUNS * len(test_products)) as progress, ThreadPoolExecutor(
         max_workers=test_params["threads_number"]
     ) as executor:
@@ -782,6 +786,18 @@ def main():
             results_df = collect_run(run_submitted, run_index)
             mlflow_log_data(results_df, f"classification-results-run{run_index}")
             per_run_metrics.append(compute_metrics(results_df))
+            run_results[f"run{run_index}"] = results_df
+
+    # Where each failed product was lost, as one HTML page (an artifact, not metrics).
+    # A failure here must not cost the run's metrics, so it only prints a warning.
+    if STAGE_REPORT_ENABLED:
+        try:
+            report_path = stage_report.write_stage_report(
+                run_results, os.path.join(RESULTS_DIR, "stage-report.html"), title=run_name)
+            stage_report.log_report_to_mlflow(report_path)
+            print(f"Stage report saved to {report_path}")
+        except Exception as e:
+            print(f"Could not build the stage report: {e}")
 
     per_run_df = pd.DataFrame(per_run_metrics, index=[f"run{i}" for i in range(1, NUM_RUNS + 1)])
     per_run_df.to_csv(os.path.join(RESULTS_DIR, "metrics-per-run.csv"))
