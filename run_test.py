@@ -51,7 +51,8 @@ urllib3.disable_warnings(InsecureRequestWarning)
 from cura_auth import CuraAuth
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TEST_PRODUCTS_FILE = os.path.join(HERE, "test-data", "test_products.json")
+# TEST_PRODUCTS_FILE (.env) runs another product file, e.g. a subset made for one experiment.
+TEST_PRODUCTS_FILE = os.getenv("TEST_PRODUCTS_FILE") or os.path.join(HERE, "test-data", "test_products.json")
 RESULTS_DIR = os.path.join(HERE, "results")
 
 # ── Settings (.env) ─────────────────────────────────────────────────────────
@@ -216,12 +217,17 @@ def build_message(product):
 _debug_lock = threading.Lock()
 
 
-def query_agent(message):
+def query_agent(message, declared_hs_code=None):
     payload = {
         "agent_name": test_params["agent_name"],
         "input_data": {"message": message},
         "mode": "background",
     }
+    # TEMP-EVAL (declared-code experiment): a product file with a declared_hs_code column
+    # hands the customs agent's code to the manager, which passes it to the classifier as
+    # a candidate. Never part of the message, so the classifier is not told the code.
+    if declared_hs_code:
+        payload["input_data"]["eval_declared_hs_code"] = declared_hs_code
     kwargs = dict(verify=False, timeout=test_params["request_timeout_seconds"])
     
     if USE_TOKEN_AUTH:
@@ -502,10 +508,18 @@ def rate_agent_result(product, results):
     }
 
 
+def _declared_code_of(product):
+    """The product's declared_hs_code as a string, or None (column absent, null or NaN)."""
+    value = product.get("declared_hs_code")
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return None
+    return str(value).strip() or None
+
+
 def identify_product(product):
     message = build_message(product)
     try:
-        results = query_agent(message)
+        results = query_agent(message, _declared_code_of(product))
     except Exception as e:
         print(f"Error querying agent for {product['table_extraction_id']}: {e}")
         # Server never answered: no candidates at all -> counts as a miss.
