@@ -269,6 +269,9 @@ MILVUS_CANDIDATE_ROUTES = {
 }
 # no confident Milvus match: the LLM proposes, plus up to 3 weak Milvus hints
 MILVUS_HINT_ROUTES = {"milvus_and_llm_hybrid"}
+# TEMP-EVAL: the declared leaf got MATCH in check_declared_code and ended the run, before
+# any LLM candidate search
+DECLARED_ROUTES = {"declared_code_leaf"}
 
 
 def candidates_source_for(route):
@@ -278,6 +281,8 @@ def candidates_source_for(route):
         return "milvus"
     if route in MILVUS_HINT_ROUTES:
         return "llm_with_milvus_hints"
+    if route in DECLARED_ROUTES:
+        return "declared_code"
     return "llm"
 
 
@@ -353,7 +358,8 @@ def candidate_fields(results, expected_code):
         "correct_in_llm_candidates": correct_in_llm,
         "correct_in_any_candidate": (correct_in_milvus is True) or (correct_in_llm is True),
         "llm_candidate_stage_ran": route not in MILVUS_DECIDED_ROUTES
-        and route not in MILVUS_CANDIDATE_ROUTES,
+        and route not in MILVUS_CANDIDATE_ROUTES
+        and route not in DECLARED_ROUTES,
         **prefilter_fields(meta, expected_code),
     }
 
@@ -747,6 +753,20 @@ def collect_run(submitted, run_index):
     return results_df
 
 
+def select_products(data):
+    """The products to run, from the content of TEST_PRODUCTS_FILE.
+
+    TEMP-EVAL: test_products_with_submitted.json is {"_about", "products"}. Of it, only the
+    products matched to a declared code run, without the columns about the matching.
+    Any other file is a plain list and runs as it is.
+    """
+    if isinstance(data, list):
+        return data
+    fields = ["table_extraction_id", "hs_code", "description", "brand", "model",
+              "general_product", "purpose", "declared_hs_code"]
+    return [{k: p.get(k) for k in fields} for p in data["products"] if p.get("declared_hs_code")]
+
+
 def main():
     os.makedirs(RESULTS_DIR, exist_ok=True)
     print(
@@ -774,7 +794,7 @@ def main():
     )
 
     with open(TEST_PRODUCTS_FILE, encoding="utf-8") as f:
-        products_df = pd.DataFrame(json.load(f))
+        products_df = pd.DataFrame(select_products(json.load(f)))
     products_df["table_extraction_id"] = products_df["table_extraction_id"].astype(str)
     products_df = products_df.rename(columns={"hs_code": "expected_code"})
     products_df["message"] = products_df.apply(build_message, axis=1)
